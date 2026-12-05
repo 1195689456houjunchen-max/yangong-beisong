@@ -1,21 +1,26 @@
 #!/usr/bin/env python3
 """
 Pre-synthesize natural human-like Mandarin TTS (.mp3) for all 6 sutras
-in sutras/texts.json using edge-tts (Microsoft Neural Voice), so WeChat
-in-app browsers play reliably with zero robotic speechSynthesis.
+in sutras/texts.json using edge-tts (zh-CN-YunxiNeural, rate=-15%) with
+sentence/couplet/line-level synthesis + real silence pauses via ffmpeg.
 """
 import asyncio
+import hashlib
 import json
-import os
+import re
+import subprocess
+import sys
+import tempfile
 from pathlib import Path
 import edge_tts
 
 ROOT = Path(__file__).resolve().parent
 SUTRAS = ROOT / "sutras"
 AUDIO_DIR = SUTRAS / "audio"
-VOICE = "zh-CN-YunyangNeural"
-RATE = "-10%"
-CONC = 6
+VOICE = "zh-CN-YunxiNeural"
+RATE = "-15%"
+CONC = 8
+FORCE = "--force" in sys.argv
 
 # Unambiguous Mandarin characters for all 209 mantra pinyin syllables
 PINYIN_CHAR = {
@@ -85,6 +90,12 @@ PROSE_FIXES = [
     ("薝", "瞻"),
 ]
 
+# Common Sanskrit prefix/phrase chunks in mantra transliterations for steady cadence
+MANTRA_PREFIXES = (
+    "拿摩", "撒达他", "婆茄婆帝", "三秒三菩陀", "菩提萨舵", "摩喝萨舵",
+    "撒多南", "摩喝", "萨婆", "婆卢杰帝", "婆卢吉帝",
+)
+
 
 def fix_prose(text: str) -> str:
     for old, new in PROSE_FIXES:
@@ -92,15 +103,90 @@ def fix_prose(text: str) -> str:
     return text
 
 
-def mantra_tts_text(lines) -> str:
-    parts = []
+def split_prose_segments(text: str):
+    """Split classical Buddhist prose into natural sentences with breath pauses."""
+    text = fix_prose(text.strip())
+    # Split after sentence-ending punctuation or colons; re-attach leading closing quotes
+    raw_parts = re.split(r"(?<=[。！？；：])", text)
+    segs = []
+    for part in raw_parts:
+        s = part.strip()
+        if not s:
+            continue
+        m_q = re.match(r"^([」”』]+)(.*)$", s)
+        if m_q and segs:
+            prev_t, prev_p = segs[-1]
+            segs[-1] = (prev_t + m_q.group(1), prev_p)
+            s = m_q.group(2).strip()
+            if not s:
+                continue
+        pause = 320 if s.endswith("：") else 550
+        segs.append((s, pause))
+    if segs:
+        segs[-1] = (segs[-1][0], 0)
+    return segs
+
+
+def build_verse_segments(lines):
+    """Synthesize Buddhist verse by couplet with steady pauses."""
+    segs = []
+    # If lines already contain couplet punctuation (e.g. wenshu 10-char lines), keep 1 line per utterance
+    already_couplets = any(re.search(r"[，；。！？]", l) for l in lines)
+    i = 0
+    while i < len(lines):
+        if already_couplets or i + 1 >= len(lines):
+            pair = lines[i].strip()
+            i += 1
+        else:
+            pair = lines[i].strip() + "，" + lines[i + 1].strip()
+            i += 2
+        t = fix_prose(pair)
+        if not re.search(r"[。！？；]$", t):
+            t = t.rstrip("，、") + "。"
+        pause = 620 if re.search(r"[。！？]$", t) else 460
+        segs.append((t, pause))
+    if segs:
+        segs[-1] = (segs[-1][0], 0)
+    return segs
+
+
+def pace_mantra_line(chars_str: str) -> str:
+    """Insert gentle rhythmic commas inside very long mantra lines (>8 syllables)."""
+    if len(chars_str) <= 8:
+        return chars_str + "。"
+    out = []
+    rem = chars_str
+    while len(rem) > 7:
+        matched = False
+        for pref in MANTRA_PREFIXES:
+            if rem.startswith(pref) and len(rem) - len(pref) >= 3:
+                out.append(pref)
+                rem = rem[len(pref):]
+                matched = True
+                break
+        if not matched:
+            cut = 4 if len(rem) >= 8 else 3
+            out.append(rem[:cut])
+            rem = rem[cut:]
+    if rem:
+        out.append(rem)
+    return "，".join(out) + "。"
+
+
+def build_mantra_segments(lines):
+    """Synthesize each mantra sentence individually with breath pauses (extra at every 8th line)."""
+    segs = []
     for l in lines:
         chars = []
         for p in l["pinyin"]:
             assert p in PINYIN_CHAR, f"Missing pinyin mapping: {p}"
             chars.append(PINYIN_CHAR[p])
-        parts.append("".join(chars))
-    return "，".join(parts) + "。"
+        tts = pace_mantra_line("".join(chars))
+        pause = 680 if (l["n"] % 8 == 0) else 420
+        segs.append((tts, pause))
+    if segs:
+        segs[-1] = (segs[-1][0], 0)
+    return segs
 
 
 def build_tracks():
@@ -118,8 +204,10 @@ def build_tracks():
                 blocks[1]["text"] = blocks[0]["text"] + blocks[1]["text"]
                 blocks.pop(0)
             for idx, blk in enumerate(blocks):
-                raw = blk["text"] if blk["kind"] == "prose" else "，".join(blk["lines"])
-                tts = fix_prose(raw)
+                if blk["kind"] == "prose":
+                    segs = split_prose_segments(blk["text"])
+                else:
+                    segs = build_verse_segments(blk["lines"])
                 fn = f"{bid}-{idx:02d}.mp3"
                 tracks.append({
                     "file": fn,
@@ -128,13 +216,13 @@ def build_tracks():
                     "endId": f"sutra-block-{idx}",
                     "label": f"第{idx+1}/{len(blocks)}段",
                 })
-                jobs.append((tts, fn))
+                jobs.append((segs, fn))
         elif bid == "wenshu":
             lines = b["blocks"][0]["lines"]
             step = 12
             chunks = [lines[i:i+step] for i in range(0, len(lines), step)]
             for idx, ch in enumerate(chunks):
-                tts = fix_prose("".join(ch))
+                segs = build_verse_segments(ch)
                 fn = f"{bid}-{idx:02d}.mp3"
                 s_idx = idx * step
                 e_idx = s_idx + len(ch) - 1
@@ -145,7 +233,7 @@ def build_tracks():
                     "endIdx": e_idx,
                     "label": f"第{s_idx+1}—{e_idx+1}行",
                 })
-                jobs.append((tts, fn))
+                jobs.append((segs, fn))
         elif bid in ("dabei", "lengyan"):
             all_tracks = []
             idx_counter = 0
@@ -154,7 +242,7 @@ def build_tracks():
                 step = 14 if bid == "dabei" else 18
                 for start in range(0, len(lines), step):
                     ch = lines[start:start+step]
-                    tts = mantra_tts_text(ch)
+                    segs = build_mantra_segments(ch)
                     fn = f"{bid}-{idx_counter:02d}.mp3"
                     s_n = ch[0]["n"]
                     e_n = ch[-1]["n"]
@@ -166,39 +254,111 @@ def build_tracks():
                         "endLine": e_n,
                         "label": lbl,
                     })
-                    jobs.append((tts, fn))
+                    jobs.append((segs, fn))
                     idx_counter += 1
             tracks = all_tracks
         manifest[bid] = tracks
     return manifest, jobs
 
 
+def make_silence(tmp_dir: Path, ms: int) -> Path:
+    p = tmp_dir / f"sil_{ms}.mp3"
+    if not p.exists():
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-loglevel", "error",
+                "-f", "lavfi", "-i", "anullsrc=r=24000:cl=mono",
+                "-t", f"{ms / 1000:.3f}",
+                "-c:a", "libmp3lame", "-b:a", "48k",
+                str(p),
+            ],
+            check=True,
+        )
+    return p
+
+
 async def synth_all(jobs):
     AUDIO_DIR.mkdir(parents=True, exist_ok=True)
-    todo = [(t, fn) for (t, fn) in jobs if not (AUDIO_DIR / fn).exists() or (AUDIO_DIR / fn).stat().st_size == 0]
+    todo = [
+        (segs, fn)
+        for (segs, fn) in jobs
+        if FORCE or not (AUDIO_DIR / fn).exists() or (AUDIO_DIR / fn).stat().st_size == 0
+    ]
     print(f"Voice={VOICE} Rate={RATE} | Total={len(jobs)} | Todo={len(todo)}")
+    if not todo:
+        return
+
     sem = asyncio.Semaphore(CONC)
     fails = []
 
-    async def one(text, fn, i):
-        async with sem:
-            out = AUDIO_DIR / fn
-            for attempt in range(3):
-                try:
-                    comm = edge_tts.Communicate(text, VOICE, rate=RATE)
-                    await comm.save(str(out))
-                    if out.exists() and out.stat().st_size > 0:
-                        if (i + 1) % 10 == 0 or i + 1 == len(todo):
-                            print(f"  done {i+1}/{len(todo)} ({fn})")
-                        return
-                except Exception as e:
-                    if attempt == 2:
-                        fails.append((fn, str(e)))
-                    await asyncio.sleep(1.5 * (attempt + 1))
+    with tempfile.TemporaryDirectory(prefix="yangong_sutras_tts_") as tmp:
+        tmp_dir = Path(tmp)
+        sil_cache = {}
+        for segs, _ in todo:
+            for _, ms in segs:
+                if ms > 0 and ms not in sil_cache:
+                    sil_cache[ms] = make_silence(tmp_dir, ms)
 
-    await asyncio.gather(*(one(t, fn, i) for i, (t, fn) in enumerate(todo)))
-    if fails:
-        raise RuntimeError(f"Failed {len(fails)} tracks: {fails[:5]}")
+        async def synth_utterance(text: str, out_mp3: Path):
+            async with sem:
+                for attempt in range(4):
+                    try:
+                        comm = edge_tts.Communicate(text, VOICE, rate=RATE)
+                        await comm.save(str(out_mp3))
+                        if out_mp3.exists() and out_mp3.stat().st_size > 200:
+                            return True
+                    except Exception as e:
+                        if attempt == 3:
+                            raise RuntimeError(f"TTS failed for {text[:24]}: {e}")
+                    await asyncio.sleep(1.2 * (attempt + 1))
+            return False
+
+        # Deduplicate identical utterances (big speedup on repeated mantra lines!)
+        utt_map = {}
+        for segs, _ in todo:
+            for text, _ in segs:
+                h = hashlib.md5(text.encode("utf-8")).hexdigest()[:12]
+                if h not in utt_map:
+                    utt_map[h] = (text, tmp_dir / f"u_{h}.mp3")
+
+        print(f"Synthesizing {len(utt_map)} unique natural segments...")
+        done_u = 0
+
+        async def run_u(h, text, path):
+            nonlocal done_u
+            try:
+                await synth_utterance(text, path)
+                done_u += 1
+                if done_u % 50 == 0 or done_u == len(utt_map):
+                    print(f"  segments {done_u}/{len(utt_map)}")
+            except Exception as e:
+                fails.append((h, str(e)))
+
+        await asyncio.gather(*(run_u(h, t, p) for h, (t, p) in utt_map.items()))
+        if fails:
+            raise RuntimeError(f"Failed {len(fails)} segments: {fails[:5]}")
+
+        for ti, (segs, fn) in enumerate(todo):
+            list_file = tmp_dir / f"list_{ti}.txt"
+            lines = []
+            for text, pause_ms in segs:
+                h = hashlib.md5(text.encode("utf-8")).hexdigest()[:12]
+                lines.append(f"file '{utt_map[h][1]}'")
+                if pause_ms > 0:
+                    lines.append(f"file '{sil_cache[pause_ms]}'")
+            list_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            out = AUDIO_DIR / fn
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-loglevel", "error",
+                    "-f", "concat", "-safe", "0", "-i", str(list_file),
+                    "-ar", "24000", "-ac", "1", "-c:a", "libmp3lame", "-b:a", "48k",
+                    str(out),
+                ],
+                check=True,
+            )
+            if (ti + 1) % 20 == 0 or ti + 1 == len(todo):
+                print(f"  assembled {ti+1}/{len(todo)} ({fn})")
 
 
 def main():

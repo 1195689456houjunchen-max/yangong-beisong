@@ -123,7 +123,8 @@
     if (!aud || idx < 0 || idx >= tracks.length) { stopBookAudio(); return; }
     playKey = key; playIdx = idx; paused = false; lastUserInteract = 0; lastFollowTs = 0;
     const tr = tracks[idx];
-    aud.src = 'books/audio/' + tr.file;
+    const AUDIO_V = '?v=20261205-2';
+    aud.src = 'books/audio/' + tr.file + AUDIO_V;
     aud.playbackRate = rate;
     aud.onended = () => { if (playKey === key && !paused) playTrack(key, idx + 1); };
     aud.ontimeupdate = () => {
@@ -134,7 +135,7 @@
       scrollRangeToCenter(curFirst, curLast, aud.currentTime / aud.duration, true, 24);
     };
     aud.play().catch(() => {});
-    if (tracks[idx + 1] && nextAud) nextAud.src = 'books/audio/' + tracks[idx + 1].file;
+    if (tracks[idx + 1] && nextAud) nextAud.src = 'books/audio/' + tracks[idx + 1].file + AUDIO_V;
     highlight(tr); updateBar();
   }
 

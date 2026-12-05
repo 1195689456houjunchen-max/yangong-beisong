@@ -75,7 +75,8 @@ function playTrack(bookId,idx){
  navVersion++;restoring=false;
  playBook=bookId;playIdx=idx;playPaused=false;lastUserInteract=0;lastFollowTs=0;
  const tr=tracks[idx];
- aud.src='sutras/audio/'+tr.file;aud.playbackRate=playRate;
+ const AUDIO_V='?v=20261205-2';
+ aud.src='sutras/audio/'+tr.file+AUDIO_V;aud.playbackRate=playRate;
  aud.onended=()=>{if(playBook===bookId&&!playPaused)playTrack(bookId,idx+1)};
  aud.ontimeupdate=()=>{
   if(playPaused||playBook!==current||!curFirst||!aud.duration||!isFinite(aud.duration))return;
@@ -85,7 +86,7 @@ function playTrack(bookId,idx){
   scrollRangeToCenter(curFirst,curLast,aud.currentTime/aud.duration,true,24);
  };
  aud.play().catch(()=>{});
- if(tracks[idx+1]&&nextAud)nextAud.src='sutras/audio/'+tracks[idx+1].file;
+ if(tracks[idx+1]&&nextAud)nextAud.src='sutras/audio/'+tracks[idx+1].file+AUDIO_V;
  highlightTrack(tr);updateAudioBar();
 }
 function togglePlay(){

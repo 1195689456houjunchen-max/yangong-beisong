@@ -8,14 +8,45 @@ state.positions=state.positions&&typeof state.positions==='object'?state.positio
 let current=null,timer,restoring=false,navVersion=0;
 let aud=typeof Audio!=='undefined'?new Audio():null,nextAud=typeof Audio!=='undefined'?new Audio():null;
 let playBook=null,playIdx=-1,playPaused=false,playRate=Number(state.rate)||1;
-function clearHighlights(){document.querySelectorAll('#sutra-reader .sutra-playing').forEach(el=>el.classList.remove('sutra-playing'))}
+let curFirst=null,curLast=null,lastUserInteract=0,lastFollowTs=0;
+const markUserInteract=()=>{lastUserInteract=Date.now()};
+['touchstart','wheel','pointerdown'].forEach(ev=>window.addEventListener(ev,markUserInteract,{passive:true}));
+function scrollRangeToCenter(first,last,progress,smooth,minDelta){
+ if(!first)return;
+ last=last||first;
+ const behavior=smooth===false?'auto':'smooth';
+ const fr=first.getBoundingClientRect(),lr=last.getBoundingClientRect();
+ if(fr.height===0&&lr.height===0&&fr.top===0&&lr.bottom===0){
+  if(typeof first.scrollIntoView==='function')try{first.scrollIntoView({block:'center',behavior})}catch{first.scrollIntoView({block:'center'})}
+  return;
+ }
+ const viewH=window.innerHeight||document.documentElement.clientHeight||0;
+ if(!viewH)return;
+ const curScroll=window.scrollY||window.pageYOffset||document.documentElement.scrollTop||0;
+ const maxScroll=Math.max(0,(document.documentElement.scrollHeight||document.body.scrollHeight||0)-viewH);
+ const groupTop=curScroll+fr.top,groupBottom=curScroll+lr.bottom,groupH=Math.max(0,groupBottom-groupTop);
+ if(minDelta&&groupH<=viewH*0.78)return;
+ let anchorY;
+ if(groupH<=viewH*0.78){
+  anchorY=groupTop+groupH/2;
+ }else{
+  const p=Math.max(0,Math.min(1,Number(progress)||0));
+  const padStart=Math.min(groupH/2,viewH*0.28),padEnd=Math.min(groupH/2,viewH*0.28);
+  anchorY=(groupTop+padStart)+p*Math.max(0,groupH-padStart-padEnd);
+ }
+ const target=Math.max(0,Math.min(maxScroll,Math.round(anchorY-viewH/2)));
+ if(Math.abs(target-curScroll)<(minDelta||2))return;
+ try{window.scrollTo({top:target,behavior})}catch{window.scrollTo(0,target)}
+}
+function clearHighlights(){document.querySelectorAll('#sutra-reader .sutra-playing').forEach(el=>el.classList.remove('sutra-playing'));curFirst=null;curLast=null}
 function highlightTrack(tr){
  clearHighlights();if(!tr)return;
- let first=null;
- if(tr.kind==='block'){first=document.getElementById(tr.startId);if(first)first.classList.add('sutra-playing')}
- else if(tr.kind==='verse-range'){const spans=document.querySelectorAll('#sutra-block-0 > span');for(let i=tr.startIdx;i<=tr.endIdx&&i<spans.length;i++){spans[i].classList.add('sutra-playing');if(!first)first=spans[i]}}
- else if(tr.kind==='mantra-range'){for(let n=tr.startLine;n<=tr.endLine;n++){const el=document.getElementById('sutra-line-'+n);if(el){el.classList.add('sutra-playing');if(!first)first=el}}}
- if(first&&typeof first.scrollIntoView==='function')try{first.scrollIntoView({block:'nearest',behavior:'smooth'})}catch{first.scrollIntoView({block:'nearest'})}
+ let first=null,last=null;
+ if(tr.kind==='block'){first=last=document.getElementById(tr.startId);if(first)first.classList.add('sutra-playing')}
+ else if(tr.kind==='verse-range'){const spans=document.querySelectorAll('#sutra-block-0 > span');for(let i=tr.startIdx;i<=tr.endIdx&&i<spans.length;i++){spans[i].classList.add('sutra-playing');if(!first)first=spans[i];last=spans[i]}}
+ else if(tr.kind==='mantra-range'){for(let n=tr.startLine;n<=tr.endLine;n++){const el=document.getElementById('sutra-line-'+n);if(el){el.classList.add('sutra-playing');if(!first)first=el;last=el}}}
+ curFirst=first;curLast=last;
+ scrollRangeToCenter(first,last,0,true,0);
 }
 function updateAudioBar(){
  const pBtn=document.getElementById('sutra-play'),sBtn=document.getElementById('sutra-stop'),st=document.getElementById('sutra-audio-status');
@@ -41,10 +72,18 @@ function stopAudio(){
 function playTrack(bookId,idx){
  const tracks=audioBy[bookId]||[];
  if(!aud||idx<0||idx>=tracks.length){stopAudio();return}
- playBook=bookId;playIdx=idx;playPaused=false;
+ navVersion++;restoring=false;
+ playBook=bookId;playIdx=idx;playPaused=false;lastUserInteract=0;lastFollowTs=0;
  const tr=tracks[idx];
  aud.src='sutras/audio/'+tr.file;aud.playbackRate=playRate;
  aud.onended=()=>{if(playBook===bookId&&!playPaused)playTrack(bookId,idx+1)};
+ aud.ontimeupdate=()=>{
+  if(playPaused||playBook!==current||!curFirst||!aud.duration||!isFinite(aud.duration))return;
+  const now=Date.now();
+  if(now-lastUserInteract<4000||now-lastFollowTs<600)return;
+  lastFollowTs=now;
+  scrollRangeToCenter(curFirst,curLast,aud.currentTime/aud.duration,true,24);
+ };
  aud.play().catch(()=>{});
  if(tracks[idx+1]&&nextAud)nextAud.src='sutras/audio/'+tracks[idx+1].file;
  highlightTrack(tr);updateAudioBar();
@@ -52,7 +91,12 @@ function playTrack(bookId,idx){
 function togglePlay(){
  const tracks=audioBy[current]||[];if(!tracks.length||!aud)return;
  if(playBook===current&&playIdx>=0){
-  if(playPaused){playPaused=false;aud.playbackRate=playRate;aud.play().catch(()=>{});updateAudioBar()}
+  if(playPaused){
+   playPaused=false;lastUserInteract=0;aud.playbackRate=playRate;aud.play().catch(()=>{});
+   const p=(aud.duration&&isFinite(aud.duration))?(aud.currentTime/aud.duration):0;
+   scrollRangeToCenter(curFirst,curLast,p,true,0);
+   updateAudioBar();
+  }
   else{playPaused=true;try{aud.pause()}catch{};updateAudioBar()}
  }else{playTrack(current,0)}
 }

@@ -2,7 +2,7 @@ const fs=require('fs'),assert=require('assert'),cp=require('child_process'),{JSD
 let n=0;const check=(name,fn)=>{fn();n++;console.log('✓ '+name)},sleep=ms=>new Promise(r=>setTimeout(r,ms));
  function browser(html,saved={},url='https://nevergiveup0618.github.io/yangong-beisong/'){
  const errors=[],vc=new VirtualConsole();vc.on('jsdomError',e=>errors.push(e.message));
- const dom=new JSDOM(html.replace(/<script\b[^>]*src=[^>]*>[\s\S]*?<\/script>/g,''),{url,runScripts:'dangerously',pretendToBeVisual:true,virtualConsole:vc,beforeParse(w){w.scrollTo=()=>{};w.HTMLElement.prototype.scrollIntoView=function(){this.dataset.scrolled='yes'};w.Audio=function(){this.src='';this.playbackRate=1;this.paused=true;this.play=()=>{this.paused=false;return Promise.resolve()};this.pause=()=>{this.paused=true}};for(const[k,v]of Object.entries(saved))w.localStorage.setItem(k,v)}});
+ const dom=new JSDOM(html.replace(/<script\b[^>]*src=[^>]*>[\s\S]*?<\/script>/g,''),{url,runScripts:'dangerously',pretendToBeVisual:true,virtualConsole:vc,beforeParse(w){w._scrollCalls=[];w.scrollTo=(a,b)=>{w._scrollCalls.push(typeof a==='object'?a:{top:b})};w.HTMLElement.prototype.scrollIntoView=function(opts){this.dataset.scrolled='yes';this.dataset.scrollBlock=opts&&opts.block||''};w.Audio=function(){this.src='';this.playbackRate=1;this.paused=true;this.play=()=>{this.paused=false;return Promise.resolve()};this.pause=()=>{this.paused=true}};for(const[k,v]of Object.entries(saved))w.localStorage.setItem(k,v)}});
  return {dom,w:dom.window,doc:dom.window.document,errors};
 }
 (async()=>{
@@ -44,6 +44,7 @@ let n=0;const check=(name,fn)=>{fn();n++;console.log('✓ '+name)},sleep=ms=>new
   assert(doc.getElementById('sutra-block-0').classList.contains('sutra-playing'));
   doc.getElementById('sutra-block-2').click();
   assert(doc.getElementById('sutra-block-2').classList.contains('sutra-playing'));
+  assert.equal(doc.getElementById('sutra-block-2').dataset.scrollBlock,'center');
   doc.getElementById('sutra-play').click();
   assert(doc.getElementById('sutra-audio-status').textContent.includes('已暂停'));
   doc.getElementById('sutra-stop').click();
@@ -60,6 +61,7 @@ let n=0;const check=(name,fn)=>{fn();n++;console.log('✓ '+name)},sleep=ms=>new
   assert(!doc.getElementById('book-stop').hidden);
   doc.querySelectorAll('#pread-body > div')[10].click();
   assert(doc.querySelectorAll('#pread-body > div')[10].classList.contains('sutra-playing'));
+  assert.equal(doc.querySelectorAll('#pread-body > div')[5].dataset.scrollBlock,'center');
   doc.getElementById('book-stop').click();
   assert(doc.getElementById('book-stop').hidden);
   assert.equal(doc.querySelectorAll('#pread-body .sutra-playing').length,0);

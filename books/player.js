@@ -5,26 +5,86 @@
   let aud = typeof Audio !== 'undefined' ? new Audio() : null;
   let nextAud = typeof Audio !== 'undefined' ? new Audio() : null;
   let curKey = null, playKey = null, playIdx = -1, paused = false;
+  let curFirst = null, curLast = null, lastUserInteract = 0, lastFollowTs = 0;
   let rate = 1;
   try { rate = Number(localStorage.getItem(KEY)) || 1; } catch {}
 
+  const markUserInteract = () => { lastUserInteract = Date.now(); };
+  ['touchstart', 'wheel', 'pointerdown'].forEach(ev => {
+    window.addEventListener(ev, markUserInteract, { passive: true });
+  });
+
+  function scrollRangeToCenter(first, last, progress, smooth, minDelta) {
+    if (!first) return;
+    last = last || first;
+    const box = document.getElementById('pread-body');
+    const behavior = smooth === false ? 'auto' : 'smooth';
+    const useBox = box && box.scrollHeight > box.clientHeight + 2 &&
+      /(auto|scroll)/.test((window.getComputedStyle && getComputedStyle(box).overflowY) || '');
+    const fr = first.getBoundingClientRect();
+    const lr = last.getBoundingClientRect();
+    if (fr.height === 0 && lr.height === 0 && fr.top === 0 && lr.bottom === 0) {
+      if (typeof first.scrollIntoView === 'function') {
+        try { first.scrollIntoView({ block: 'center', behavior }); }
+        catch { first.scrollIntoView({ block: 'center' }); }
+      }
+      return;
+    }
+    let viewTop, viewH, curScroll, maxScroll;
+    if (useBox) {
+      const br = box.getBoundingClientRect();
+      viewTop = br.top;
+      viewH = box.clientHeight;
+      curScroll = box.scrollTop;
+      maxScroll = Math.max(0, box.scrollHeight - box.clientHeight);
+    } else {
+      viewTop = 0;
+      viewH = window.innerHeight || document.documentElement.clientHeight || 0;
+      curScroll = window.scrollY || window.pageYOffset || document.documentElement.scrollTop || 0;
+      maxScroll = Math.max(0, (document.documentElement.scrollHeight || document.body.scrollHeight || 0) - viewH);
+    }
+    if (!viewH) return;
+    const groupTop = curScroll + (fr.top - viewTop);
+    const groupBottom = curScroll + (lr.bottom - viewTop);
+    const groupH = Math.max(0, groupBottom - groupTop);
+    if (minDelta && groupH <= viewH * 0.78) return;
+    let anchorY;
+    if (groupH <= viewH * 0.78) {
+      anchorY = groupTop + groupH / 2;
+    } else {
+      const p = Math.max(0, Math.min(1, Number(progress) || 0));
+      const padStart = Math.min(groupH / 2, viewH * 0.28);
+      const padEnd = Math.min(groupH / 2, viewH * 0.28);
+      anchorY = (groupTop + padStart) + p * Math.max(0, groupH - padStart - padEnd);
+    }
+    const target = Math.max(0, Math.min(maxScroll, Math.round(anchorY - viewH / 2)));
+    if (Math.abs(target - curScroll) < (minDelta || 2)) return;
+    if (useBox) {
+      try { box.scrollTo({ top: target, behavior }); }
+      catch { box.scrollTop = target; }
+    } else {
+      try { window.scrollTo({ top: target, behavior }); }
+      catch { window.scrollTo(0, target); }
+    }
+  }
+
   function clearHL() {
     document.querySelectorAll('#pread-body .sutra-playing').forEach(el => el.classList.remove('sutra-playing'));
+    curFirst = null; curLast = null;
   }
 
   function highlight(tr) {
     clearHL();
     if (!tr) return;
     const kids = document.getElementById('pread-body').children;
-    let first = null;
+    let first = null, last = null;
     for (let i = tr.startIdx; i <= tr.endIdx && i < kids.length; i++) {
       kids[i].classList.add('sutra-playing');
       if (!first) first = kids[i];
+      last = kids[i];
     }
-    if (first && typeof first.scrollIntoView === 'function') {
-      try { first.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
-      catch { first.scrollIntoView({ block: 'nearest' }); }
-    }
+    curFirst = first; curLast = last;
+    scrollRangeToCenter(first, last, 0, true, 0);
   }
 
   function updateBar() {
@@ -61,11 +121,18 @@
   function playTrack(key, idx) {
     const tracks = audioBy[key] || [];
     if (!aud || idx < 0 || idx >= tracks.length) { stopBookAudio(); return; }
-    playKey = key; playIdx = idx; paused = false;
+    playKey = key; playIdx = idx; paused = false; lastUserInteract = 0; lastFollowTs = 0;
     const tr = tracks[idx];
     aud.src = 'books/audio/' + tr.file;
     aud.playbackRate = rate;
     aud.onended = () => { if (playKey === key && !paused) playTrack(key, idx + 1); };
+    aud.ontimeupdate = () => {
+      if (paused || playKey !== curKey || !curFirst || !aud.duration || !isFinite(aud.duration)) return;
+      const now = Date.now();
+      if (now - lastUserInteract < 4000 || now - lastFollowTs < 600) return;
+      lastFollowTs = now;
+      scrollRangeToCenter(curFirst, curLast, aud.currentTime / aud.duration, true, 24);
+    };
     aud.play().catch(() => {});
     if (tracks[idx + 1] && nextAud) nextAud.src = 'books/audio/' + tracks[idx + 1].file;
     highlight(tr); updateBar();
@@ -76,7 +143,10 @@
     if (!tracks.length || !aud) return;
     if (playKey === curKey && playIdx >= 0) {
       if (paused) {
-        paused = false; aud.playbackRate = rate; aud.play().catch(() => {}); updateBar();
+        paused = false; lastUserInteract = 0; aud.playbackRate = rate; aud.play().catch(() => {});
+        const p = (aud.duration && isFinite(aud.duration)) ? (aud.currentTime / aud.duration) : 0;
+        scrollRangeToCenter(curFirst, curLast, p, true, 0);
+        updateBar();
       } else {
         paused = true; try { aud.pause(); } catch {} updateBar();
       }

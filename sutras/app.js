@@ -75,7 +75,7 @@ function playTrack(bookId,idx){
  navVersion++;restoring=false;
  playBook=bookId;playIdx=idx;playPaused=false;lastUserInteract=0;lastFollowTs=0;
  const tr=tracks[idx];
- const AUDIO_V='?v=20261205-2';
+ const AUDIO_V='?v=20261205-3';
  aud.src='sutras/audio/'+tr.file+AUDIO_V;aud.playbackRate=playRate;
  aud.onended=()=>{if(playBook===bookId&&!playPaused)playTrack(bookId,idx+1)};
  aud.ontimeupdate=()=>{

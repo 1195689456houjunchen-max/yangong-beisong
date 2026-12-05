@@ -88,6 +88,10 @@ PROSE_FIXES = [
     ("波罗僧揭帝", "波罗僧杰帝"),
     ("菩提", "菩提"),
     ("薝", "瞻"),
+    ("精了", "精蓼"),
+    ("觉了", "觉蓼"),
+    ("味亡了无有", "味亡蓼无有"),
+    ("湛了", "湛蓼"),
 ]
 
 # Common Sanskrit prefix/phrase chunks in mantra transliterations for steady cadence
